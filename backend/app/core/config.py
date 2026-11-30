@@ -47,7 +47,7 @@ class Settings(BaseSettings):
 
     # Google Gemini AI Configuration
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_MODEL: str = "gemini-flash-latest"
     GEMINI_REQUEST_TIMEOUT_SECONDS: int = 25
 
     # Security & Authentication (Milestone 5)
@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     CACHE_TTL_PIPELINE_ALERTS: int = 20
 
     class Config:
-        env_file = ".env"
+        env_file = (".env", "backend/.env")
         env_file_encoding = "utf-8"
         extra = "ignore"
 

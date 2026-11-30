@@ -11,7 +11,16 @@ import type {
   SimulatorStatus,
   UserProfile,
   Organization,
+  OrganizationMember,
+  ApiKeyItem,
+  ApiKeyCreatedItem,
   AuthTokens,
+  IngestedAnomaly,
+  BackendReportResponse,
+  DetailedHealthResponse,
+  UserPreferences,
+  SampleDatasetMeta,
+  BackendDatasetSummary,
 } from '../types';
 
 const BACKEND_URL = (
@@ -190,22 +199,30 @@ export async function authenticatedFetch(
   );
 
   // If 401 Unauthorized, attempt a single refresh
-  if (res.status === 401 && getRefreshToken()) {
-    if (!refreshPromise) {
-      refreshPromise = doRefreshToken();
+  if (res.status === 401) {
+    const rt = getRefreshToken();
+    if (rt) {
+      if (!refreshPromise) {
+        refreshPromise = doRefreshToken();
+      }
+      const newToken = await refreshPromise;
+      if (newToken) {
+        const retryHeaders = new Headers(init?.headers || {});
+        retryHeaders.set('Authorization', `Bearer ${newToken}`);
+        return await fetchWithTimeout(
+          input,
+          {
+            ...init,
+            headers: retryHeaders,
+          },
+          timeoutMs
+        );
+      }
     }
-    const newToken = await refreshPromise;
-    if (newToken) {
-      const retryHeaders = new Headers(init?.headers || {});
-      retryHeaders.set('Authorization', `Bearer ${newToken}`);
-      res = await fetchWithTimeout(
-        input,
-        {
-          ...init,
-          headers: retryHeaders,
-        },
-        timeoutMs
-      );
+    // Refresh failed or no refresh token exists: session is invalid
+    clearTokens();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('datapulse:auth_unauthorized'));
     }
   }
 
@@ -341,6 +358,114 @@ export async function createOrganization(name: string, description?: string): Pr
   return res.json();
 }
 
+export async function fetchOrgMembers(orgId: string): Promise<OrganizationMember[]> {
+  const res = await authenticatedFetch(`${API_BASE}/organizations/${orgId}/members`);
+  if (!res.ok) {
+    let errMessage = 'Failed to fetch organization members.';
+    try {
+      const err = await res.json();
+      errMessage = err.detail || errMessage;
+    } catch {}
+    throw new Error(errMessage);
+  }
+  return res.json();
+}
+
+export async function addOrgMember(orgId: string, payload: { email: string; role: string }): Promise<OrganizationMember> {
+  const res = await authenticatedFetch(`${API_BASE}/organizations/${orgId}/members`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let errMessage = 'Failed to add member.';
+    try {
+      const err = await res.json();
+      errMessage = err.detail || errMessage;
+    } catch {}
+    throw new Error(errMessage);
+  }
+  return res.json();
+}
+
+export async function updateOrgMemberRole(orgId: string, userId: string, role: string): Promise<OrganizationMember> {
+  const res = await authenticatedFetch(`${API_BASE}/organizations/${orgId}/members/${userId}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role }),
+  });
+  if (!res.ok) {
+    let errMessage = 'Failed to update member role.';
+    try {
+      const err = await res.json();
+      errMessage = err.detail || errMessage;
+    } catch {}
+    throw new Error(errMessage);
+  }
+  return res.json();
+}
+
+export async function removeOrgMember(orgId: string, userId: string): Promise<void> {
+  const res = await authenticatedFetch(`${API_BASE}/organizations/${orgId}/members/${userId}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    let errMessage = 'Failed to remove member.';
+    try {
+      const err = await res.json();
+      errMessage = err.detail || errMessage;
+    } catch {}
+    throw new Error(errMessage);
+  }
+}
+
+export async function fetchWorkspaceApiKeys(orgId: string): Promise<ApiKeyItem[]> {
+  const res = await authenticatedFetch(`${API_BASE}/organizations/${orgId}/api-keys`);
+  if (!res.ok) {
+    let errMessage = 'Failed to fetch API keys.';
+    try {
+      const err = await res.json();
+      errMessage = err.detail || errMessage;
+    } catch {}
+    throw new Error(errMessage);
+  }
+  return res.json();
+}
+
+export async function createWorkspaceApiKey(
+  orgId: string,
+  payload: { name: string; scopes?: string[]; expires_in_days?: number }
+): Promise<ApiKeyCreatedItem> {
+  const res = await authenticatedFetch(`${API_BASE}/organizations/${orgId}/api-keys`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let errMessage = 'Failed to generate API key.';
+    try {
+      const err = await res.json();
+      errMessage = err.detail || errMessage;
+    } catch {}
+    throw new Error(errMessage);
+  }
+  return res.json();
+}
+
+export async function revokeWorkspaceApiKey(orgId: string, keyId: string): Promise<void> {
+  const res = await authenticatedFetch(`${API_BASE}/organizations/${orgId}/api-keys/${keyId}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    let errMessage = 'Failed to revoke API key.';
+    try {
+      const err = await res.json();
+      errMessage = err.detail || errMessage;
+    } catch {}
+    throw new Error(errMessage);
+  }
+}
+
 // ── Dataset APIs ─────────────────────────────────────────────────────────────
 
 export async function uploadDatasetFile(file: File): Promise<BackendDatasetDetail> {
@@ -388,6 +513,98 @@ export async function deleteIngestedDataset(id: string): Promise<{ message: stri
   });
   if (!res.ok) {
     throw new Error(`Failed to delete dataset: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+export async function fetchDatasetAnomalies(
+  datasetId: string,
+  severity?: string
+): Promise<IngestedAnomaly[]> {
+  const url = new URL(`${API_BASE}/datasets/${datasetId}/anomalies`);
+  if (severity) url.searchParams.set('severity', severity);
+  const res = await authenticatedFetch(url.toString());
+  if (!res.ok) {
+    throw new Error(`Failed to fetch anomalies for dataset ${datasetId}`);
+  }
+  return res.json();
+}
+
+export async function fetchAllAnomalies(params?: {
+  severity?: string;
+  datasetId?: string;
+  anomalyType?: string;
+}): Promise<IngestedAnomaly[]> {
+  const url = new URL(`${API_BASE}/anomalies/all`);
+  if (params?.severity && params.severity !== 'all') {
+    url.searchParams.set('severity', params.severity);
+  }
+  if (params?.datasetId) {
+    url.searchParams.set('dataset_id', params.datasetId);
+  }
+  if (params?.anomalyType) {
+    url.searchParams.set('anomaly_type', params.anomalyType);
+  }
+  const res = await authenticatedFetch(url.toString());
+  if (!res.ok) {
+    throw new Error(`Failed to fetch anomalies: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+// ── Reports APIs ─────────────────────────────────────────────────────────────
+
+export async function fetchReports(): Promise<BackendReportResponse[]> {
+  const res = await authenticatedFetch(`${API_BASE}/reports/`);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch reports: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+export async function generateReport(payload: {
+  name: string;
+  report_type: string;
+  format: string;
+  dataset_id?: string;
+}): Promise<BackendReportResponse> {
+  const res = await authenticatedFetch(`${API_BASE}/reports/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to generate report: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+export async function downloadReportFile(reportId: string, filename: string): Promise<void> {
+  const token = getAccessToken();
+  const res = await fetch(`${API_BASE}/reports/${reportId}/download`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to download report file: ${res.statusText}`);
+  }
+  const blob = await res.blob();
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  window.URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+}
+
+// ── Detailed Health & Telemetry ──────────────────────────────────────────────
+
+export async function fetchDetailedHealth(): Promise<DetailedHealthResponse> {
+  const res = await fetch(`${API_BASE}/health/detailed`);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch health status: ${res.statusText}`);
   }
   return res.json();
 }
@@ -601,4 +818,61 @@ export async function checkPipelineHealth(pipelineId: string, maxInactiveSeconds
     throw new Error(`Failed to check pipeline health: ${res.statusText}`);
   }
   return res.json();
+}
+
+// ── User Preferences APIs ───────────────────────────────────────────────────
+
+export async function fetchUserPreferences(): Promise<UserPreferences> {
+  const res = await authenticatedFetch(`${API_BASE}/preferences/`);
+  if (!res.ok) {
+    throw new Error(`Failed to load preferences: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+export async function updateUserPreferences(data: Partial<UserPreferences>): Promise<UserPreferences> {
+  const res = await authenticatedFetch(`${API_BASE}/preferences/`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to update preferences: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+// ── Customer Onboarding Sample Datasets APIs ────────────────────────────────
+
+export async function fetchSampleDatasets(): Promise<SampleDatasetMeta[]> {
+  const res = await authenticatedFetch(`${API_BASE}/datasets/samples/list`);
+  if (!res.ok) {
+    throw new Error(`Failed to load sample catalog: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+export function getSampleDownloadUrl(sampleId: string): string {
+  return `${API_BASE}/datasets/samples/download/${sampleId}`;
+}
+
+export async function importSampleDataset(sampleId: string): Promise<BackendDatasetSummary> {
+  const res = await authenticatedFetch(`${API_BASE}/datasets/samples/import/${sampleId}`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to import sample dataset: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+// ── Developer Specifications & Postman Export ───────────────────────────────
+
+export function getOpenApiSpecUrl(): string {
+  return `${API_BASE}/export/openapi.json`;
+}
+
+export function getPostmanCollectionUrl(): string {
+  return `${API_BASE}/export/postman.json`;
 }

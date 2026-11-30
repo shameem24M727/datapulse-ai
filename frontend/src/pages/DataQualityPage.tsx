@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   AreaChart,
   Area,
@@ -15,85 +15,144 @@ import { motion } from 'framer-motion';
 import {
   ShieldCheck,
   CheckCircle2,
-  TrendingUp,
   FileCheck,
   Layers,
   Calendar,
+  Database,
+  AlertCircle,
+  FileText,
+  RefreshCw,
 } from 'lucide-react';
-import {
-  qualityTrendData,
-  qualityDimensionsData,
-  mockDatasets,
-} from '../data/mockData';
-import type { Dataset } from '../types';
-import { fetchIngestedDatasets } from '../services/api';
+import type { Dataset, BackendDatasetDetail } from '../types';
+import { fetchIngestedDatasets, fetchDatasetDetail } from '../services/api';
 
 export default function DataQualityPage() {
-  const [timeRange, setTimeRange] = useState<'7d' | '30d' | '90d'>('30d');
-  const [selectedDimension, setSelectedDimension] = useState<string | null>(null);
   const [liveDatasets, setLiveDatasets] = useState<Dataset[]>([]);
+  const [selectedDatasetId, setSelectedDatasetId] = useState<string>('');
+  const [selectedDetail, setSelectedDetail] = useState<BackendDatasetDetail | null>(null);
+  const [selectedDimension, setSelectedDimension] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchIngestedDatasets()
-      .then((items) => {
-        const mapped: Dataset[] = items.map((item) => ({
-          id: item.id,
-          name: item.name,
-          source: `Direct Ingestion (${item.file_type.toUpperCase()})`,
-          status: item.status,
-          qualityScore: Math.round(item.quality_score),
-          records: item.row_count,
-          lastUpdated: 'Recently ingested',
-          size: `${(item.file_size_bytes / 1024).toFixed(1)} KB`,
-          tags: [item.file_type.toUpperCase(), 'ingested'],
-          owner: 'Live Platform',
-          isReal: true,
-        }));
-        setLiveDatasets(mapped);
-      })
-      .catch(() => {});
+  const loadDatasets = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const items = await fetchIngestedDatasets();
+      const mapped: Dataset[] = items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        source: `Direct Ingestion (${item.file_type.toUpperCase()})`,
+        status: item.status,
+        qualityScore: Math.round(item.quality_score),
+        records: item.row_count,
+        lastUpdated: item.created_at ? new Date(item.created_at).toLocaleDateString() : 'Recent',
+        size: `${(item.file_size_bytes / 1024).toFixed(1)} KB`,
+        tags: [item.file_type.toUpperCase(), 'ingested'],
+        owner: 'Live Platform',
+        isReal: true,
+      }));
+      setLiveDatasets(mapped);
+
+      if (mapped.length > 0) {
+        setSelectedDatasetId((prev) => {
+          const targetId = prev && mapped.some((d) => d.id === prev) ? prev : mapped[0].id;
+          fetchDatasetDetail(targetId).then(setSelectedDetail).catch(console.error);
+          return targetId;
+        });
+      } else {
+        setSelectedDatasetId('');
+        setSelectedDetail(null);
+      }
+    } catch (err: any) {
+      console.error('Failed to load quality datasets:', err);
+      setError(err.message || 'Failed to load datasets from backend.');
+    } finally {
+      setIsLoading(false);
+    }
   }, []);
 
-  const allQualityDatasets = [...liveDatasets, ...mockDatasets];
+  useEffect(() => {
+    loadDatasets();
+  }, [loadDatasets]);
+
+  const handleSelectDataset = async (datasetId: string) => {
+    setSelectedDatasetId(datasetId);
+    if (!datasetId) {
+      setSelectedDetail(null);
+      return;
+    }
+    try {
+      const detail = await fetchDatasetDetail(datasetId);
+      setSelectedDetail(detail);
+    } catch (err) {
+      console.error('Failed to fetch dataset detail:', err);
+    }
+  };
+
+  const qr = selectedDetail?.quality_report;
+  const overallScore = qr ? Math.round(qr.overall_score) : (
+    liveDatasets.length > 0
+      ? Math.round(liveDatasets.reduce((acc, d) => acc + d.qualityScore, 0) / liveDatasets.length)
+      : 100
+  );
+
+  const completenessScore = qr ? Math.round(qr.completeness_score) : overallScore;
+  const uniquenessScore = qr ? Math.round(qr.uniqueness_score) : overallScore;
+  const validityScore = qr ? Math.round(qr.validity_score) : overallScore;
+  const consistencyScore = qr ? Math.round(qr.consistency_score) : overallScore;
 
   const dimensionCards = [
     {
       name: 'Completeness',
-      score: 91,
-      change: '+2.4%',
-      status: 'optimal',
-      desc: 'Null and missing value checks across all mandatory schema fields',
-      color: 'emerald',
+      score: completenessScore,
+      weight: '35% weight',
+      status: completenessScore >= 85 ? 'optimal' : completenessScore >= 60 ? 'warning' : 'critical',
+      desc: qr ? `Null and missing value checks. ${qr.null_cells.toLocaleString()} of ${qr.total_cells.toLocaleString()} cells missing.` : 'Evaluates null and missing rates across all columns.',
+      color: completenessScore >= 85 ? 'emerald' : 'amber',
       icon: CheckCircle2,
     },
     {
-      name: 'Accuracy',
-      score: 87,
-      change: '+1.1%',
-      status: 'optimal',
-      desc: 'Format, regex validation, and business rule conformance',
-      color: 'emerald',
+      name: 'Uniqueness',
+      score: uniquenessScore,
+      weight: '25% weight',
+      status: uniquenessScore >= 85 ? 'optimal' : uniquenessScore >= 60 ? 'warning' : 'critical',
+      desc: qr ? `Duplicate row checks. ${qr.duplicate_rows_count.toLocaleString()} exact duplicate rows (${qr.duplicate_rows_percentage.toFixed(1)}%).` : 'Primary key uniqueness and distinct record integrity.',
+      color: uniquenessScore >= 85 ? 'emerald' : 'amber',
+      icon: FileCheck,
+    },
+    {
+      name: 'Validity',
+      score: validityScore,
+      weight: '20% weight',
+      status: validityScore >= 85 ? 'optimal' : validityScore >= 60 ? 'warning' : 'critical',
+      desc: 'Type conformance, infinite float protection, and whitespace validations.',
+      color: validityScore >= 85 ? 'emerald' : 'amber',
       icon: ShieldCheck,
     },
     {
       name: 'Consistency',
-      score: 83,
-      change: '-0.8%',
-      status: 'warning',
-      desc: 'Cross-table referential integrity and synchronized definitions',
-      color: 'amber',
+      score: consistencyScore,
+      weight: '20% weight',
+      status: consistencyScore >= 85 ? 'optimal' : consistencyScore >= 60 ? 'warning' : 'critical',
+      desc: 'Structural uniformity and non-zero statistical dispersion verification.',
+      color: consistencyScore >= 85 ? 'emerald' : 'amber',
       icon: Layers,
     },
-    {
-      name: 'Uniqueness',
-      score: 95,
-      change: '+0.5%',
-      status: 'optimal',
-      desc: 'Primary key duplication and distinct record integrity checks',
-      color: 'emerald',
-      icon: FileCheck,
-    },
   ];
+
+  const dimensionsBarData = [
+    { dimension: 'Completeness', score: completenessScore },
+    { dimension: 'Uniqueness', score: uniquenessScore },
+    { dimension: 'Validity', score: validityScore },
+    { dimension: 'Consistency', score: consistencyScore },
+  ];
+
+  const trendData = liveDatasets.map((ds, index) => ({
+    name: ds.name.length > 15 ? `${ds.name.slice(0, 15)}...` : ds.name,
+    score: ds.qualityScore,
+    date: ds.lastUpdated || `Dataset #${index + 1}`,
+  }));
 
   return (
     <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-8">
@@ -106,31 +165,59 @@ export default function DataQualityPage() {
             </h1>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              Global Health 88/100
+              Global Health {overallScore}/100
             </span>
           </div>
           <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-            Continuous automated profiling, constraint validation, and multi-dimensional quality tracking.
+            Automated multi-dimensional profiling, mathematical score weights, and deductive penalty tracking.
           </p>
         </div>
 
-        {/* Time range picker */}
-        <div className="flex items-center bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg p-1 self-start sm:self-auto">
-          {(['7d', '30d', '90d'] as const).map((range) => (
-            <button
-              key={range}
-              onClick={() => setTimeRange(range)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${
-                timeRange === range
-                  ? 'bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 shadow-sm'
-                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200'
-              }`}
-            >
-              Last {range}
-            </button>
-          ))}
+        {/* Dataset selector & Refresh */}
+        <div className="flex items-center gap-3 self-start sm:self-auto">
+          <button
+            onClick={loadDatasets}
+            disabled={isLoading}
+            className="p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors cursor-pointer"
+            title="Refresh quality scores"
+          >
+            <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+          </button>
+
+          {liveDatasets.length > 0 && (
+            <div className="flex items-center gap-2">
+              <Database size={16} className="text-zinc-400" />
+              <select
+                value={selectedDatasetId}
+                onChange={(e) => handleSelectDataset(e.target.value)}
+                className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-indigo-500 cursor-pointer"
+              >
+                {liveDatasets.map((ds) => (
+                  <option key={ds.id} value={ds.id}>
+                    {ds.name} ({ds.qualityScore}%)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Error state */}
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-sm flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle size={18} />
+            <span>{error}</span>
+          </div>
+          <button
+            onClick={loadDatasets}
+            className="px-3 py-1 text-xs font-semibold rounded-lg bg-rose-600 text-white hover:bg-rose-500 transition-colors cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* 4 Dimension Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -168,15 +255,8 @@ export default function DataQualityPage() {
                 <span className="text-3xl font-extrabold text-zinc-900 dark:text-zinc-100">
                   {dim.score}%
                 </span>
-                <span
-                  className={`text-xs font-semibold flex items-center gap-0.5 ${
-                    dim.change.startsWith('+')
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-amber-600 dark:text-amber-400'
-                  }`}
-                >
-                  <TrendingUp size={12} />
-                  {dim.change}
+                <span className="text-xs text-zinc-500 dark:text-zinc-400 font-medium">
+                  {dim.weight}
                 </span>
               </div>
 
@@ -202,95 +282,129 @@ export default function DataQualityPage() {
         })}
       </div>
 
+      {/* Deductions Evidence Panel if available */}
+      {qr?.deductions_evidence && qr.deductions_evidence.length > 0 && (
+        <div className="p-5 rounded-xl border border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-zinc-900 space-y-3">
+          <div className="flex items-center gap-2">
+            <FileText size={16} className="text-indigo-500" />
+            <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+              Score Deduction Evidence & Audit Trail ({selectedDetail?.name})
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+            {qr.deductions_evidence.map((ev, i) => (
+              <div
+                key={i}
+                className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-800/50 border border-zinc-200 dark:border-zinc-800 text-xs flex items-start gap-2.5"
+              >
+                <span
+                  className={`font-semibold shrink-0 px-2 py-0.5 rounded text-[10px] ${
+                    ev.impact === 'negative'
+                      ? 'bg-rose-500/10 text-rose-500 border border-rose-500/20'
+                      : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
+                  }`}
+                >
+                  {ev.dimension || 'Rule'}
+                </span>
+                <span className="text-zinc-700 dark:text-zinc-300 leading-relaxed">
+                  {ev.message}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Quality Score Trend (AreaChart) */}
+        {/* Quality Score Comparison Across Datasets */}
         <div className="lg:col-span-2 p-5 md:p-6 rounded-xl border border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-zinc-900">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                Quality Score Historical Trend
+                Quality Scores Across Ingested Datasets
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Aggregated daily quality index across all connected pipelines and data stores
+                Real-time quality scores computed from row-level completeness and constraint evaluations
               </p>
             </div>
             <span className="text-xs font-medium px-2.5 py-1 rounded bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 flex items-center gap-1">
-              <Calendar size={12} /> Rolling Average
+              <Calendar size={12} /> Live Index
             </span>
           </div>
 
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={qualityTrendData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="qualityGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#6366f1" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#27272a" opacity={0.3} vertical={false} />
-                <XAxis
-                  dataKey="date"
-                  tick={{ fontSize: 11, fill: '#71717a' }}
-                  tickLine={false}
-                  axisLine={{ stroke: '#3f3f46', opacity: 0.3 }}
-                />
-                <YAxis
-                  domain={[60, 100]}
-                  tick={{ fontSize: 11, fill: '#71717a' }}
-                  tickLine={false}
-                  axisLine={false}
-                  tickFormatter={(val) => `${val}%`}
-                />
-                <Tooltip
-                  content={({ active, payload }) => {
-                    if (active && payload && payload.length) {
-                      return (
-                        <div className="bg-zinc-900 border border-zinc-800 p-2.5 rounded-lg shadow-xl text-xs">
-                          <p className="text-zinc-400 font-medium">{payload[0].payload.date}</p>
-                          <p className="text-indigo-400 font-bold text-sm mt-0.5">
-                            Score: {payload[0].value}%
-                          </p>
-                          {payload[0].payload.anomalies !== undefined && (
-                            <p className="text-zinc-400 text-[11px] mt-0.5">
-                              {payload[0].payload.anomalies} anomalies detected
+            {trendData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={trendData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="qualityGradient" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#6366f1" stopOpacity={0.35} />
+                      <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#27272a" opacity={0.3} vertical={false} />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fontSize: 11, fill: '#71717a' }}
+                    tickLine={false}
+                    axisLine={{ stroke: '#3f3f46', opacity: 0.3 }}
+                  />
+                  <YAxis
+                    domain={[0, 100]}
+                    tick={{ fontSize: 11, fill: '#71717a' }}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={(val) => `${val}%`}
+                  />
+                  <Tooltip
+                    content={({ active, payload }) => {
+                      if (active && payload && payload.length) {
+                        return (
+                          <div className="bg-zinc-900 border border-zinc-800 p-2.5 rounded-lg shadow-xl text-xs">
+                            <p className="text-zinc-300 font-medium">{payload[0].payload.name}</p>
+                            <p className="text-indigo-400 font-bold text-sm mt-0.5">
+                              Score: {payload[0].value}%
                             </p>
-                          )}
-                        </div>
-                      );
-                    }
-                    return null;
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="score"
-                  stroke="#6366f1"
-                  strokeWidth={2.5}
-                  fillOpacity={1}
-                  fill="url(#qualityGradient)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
+                          </div>
+                        );
+                      }
+                      return null;
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="score"
+                    stroke="#6366f1"
+                    strokeWidth={2.5}
+                    fillOpacity={1}
+                    fill="url(#qualityGradient)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-zinc-400">
+                No datasets available to plot. Upload a CSV or Excel file to observe scores.
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Dimension Radar/Bar Breakdown */}
+        {/* Dimension Breakdown Bar Chart */}
         <div className="p-5 md:p-6 rounded-xl border border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-zinc-900">
           <div className="mb-4">
             <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
               Dimension Scores
             </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              6 Core Observability Pillars
+              4 Mathematical Observability Pillars
             </p>
           </div>
 
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
-                data={qualityDimensionsData}
+                data={dimensionsBarData}
                 layout="vertical"
                 margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
               >
@@ -325,7 +439,7 @@ export default function DataQualityPage() {
                   }}
                 />
                 <Bar dataKey="score" radius={[0, 4, 4, 0]} barSize={14}>
-                  {qualityDimensionsData.map((entry, index) => (
+                  {dimensionsBarData.map((entry, index) => (
                     <Cell
                       key={`cell-${index}`}
                       fill={
@@ -356,98 +470,94 @@ export default function DataQualityPage() {
             </p>
           </div>
           <span className="text-xs text-zinc-500 dark:text-zinc-400">
-            {allQualityDatasets.length} datasets monitored ({liveDatasets.length} live ingested)
+            {liveDatasets.length} datasets monitored
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-zinc-200 dark:border-zinc-800 text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                <th className="pb-3 pr-4">Dataset</th>
-                <th className="pb-3 px-4">Source</th>
-                <th className="pb-3 px-4">Records</th>
-                <th className="pb-3 px-4">Status</th>
-                <th className="pb-3 px-4 text-right">Quality Score</th>
-                <th className="pb-3 pl-4 text-right">Integrity Level</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800/60 font-medium">
-              {allQualityDatasets.map((ds) => (
-                <tr
-                  key={ds.id}
-                  className="hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40 transition-colors"
-                >
-                  <td className="py-3.5 pr-4">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-zinc-900 dark:text-zinc-100">
-                        {ds.name}
-                      </span>
-                      {ds.isReal && (
+        {liveDatasets.length === 0 ? (
+          <div className="py-12 text-center text-zinc-400 text-xs">
+            No datasets ingested yet. Upload a CSV or Excel file in the Datasets catalog to view quality scores.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-zinc-200 dark:border-zinc-800 text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                  <th className="pb-3 pr-4">Dataset</th>
+                  <th className="pb-3 px-4">Source</th>
+                  <th className="pb-3 px-4">Records</th>
+                  <th className="pb-3 px-4">Status</th>
+                  <th className="pb-3 px-4 text-right">Quality Score</th>
+                  <th className="pb-3 pl-4 text-right">Integrity Level</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800/60 font-medium">
+                {liveDatasets.map((ds) => (
+                  <tr
+                    key={ds.id}
+                    onClick={() => handleSelectDataset(ds.id)}
+                    className={`hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer ${
+                      selectedDatasetId === ds.id ? 'bg-indigo-50/40 dark:bg-indigo-950/20' : ''
+                    }`}
+                  >
+                    <td className="py-3.5 pr-4">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                          {ds.name}
+                        </span>
                         <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-indigo-600 text-white">
                           LIVE
                         </span>
-                      )}
-                    </div>
-                    <span className="block text-xs font-normal text-zinc-500 dark:text-zinc-400">
-                      Owner: {ds.owner}
-                    </span>
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-zinc-500 dark:text-zinc-400">
-                    {ds.source}
-                  </td>
-                  <td className="py-3.5 px-4 text-xs text-zinc-700 dark:text-zinc-300">
-                    {ds.records.toLocaleString()}
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <span
-                      className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold capitalize ${
-                        ds.status === 'healthy'
-                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-                          : ds.status === 'warning'
-                          ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20'
-                          : ds.status === 'critical'
-                          ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                          : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'
-                      }`}
-                    >
-                      {ds.status}
-                    </span>
-                  </td>
-                  <td className="py-3.5 px-4 text-right">
-                    <span
-                      className={`font-bold ${
-                        ds.qualityScore >= 85
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : ds.qualityScore >= 60
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      {ds.qualityScore}%
-                    </span>
-                  </td>
-                  <td className="py-3.5 pl-4 text-right">
-                    <div className="inline-flex items-center gap-2">
-                      <div className="w-24 h-2 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${
-                            ds.qualityScore >= 85
-                              ? 'bg-emerald-500'
-                              : ds.qualityScore >= 60
-                              ? 'bg-amber-500'
-                              : 'bg-rose-500'
-                          }`}
-                          style={{ width: `${ds.qualityScore}%` }}
-                        />
                       </div>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                    </td>
+
+                    <td className="py-3.5 px-4 text-xs text-zinc-500 dark:text-zinc-400">
+                      {ds.source}
+                    </td>
+
+                    <td className="py-3.5 px-4 text-zinc-700 dark:text-zinc-300">
+                      {ds.records.toLocaleString()}
+                    </td>
+
+                    <td className="py-3.5 px-4">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium capitalize ${
+                          ds.status === 'healthy'
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                            : ds.status === 'warning'
+                            ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {ds.status}
+                      </span>
+                    </td>
+
+                    <td className="py-3.5 px-4 text-right">
+                      <span className="font-bold text-zinc-900 dark:text-zinc-100">
+                        {ds.qualityScore}%
+                      </span>
+                    </td>
+
+                    <td className="py-3.5 pl-4 text-right">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold ${
+                          ds.qualityScore >= 85
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                            : ds.qualityScore >= 60
+                            ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {ds.qualityScore >= 85 ? 'High Grade' : ds.qualityScore >= 60 ? 'Standard' : 'Degraded'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

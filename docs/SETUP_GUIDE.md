@@ -61,9 +61,8 @@ JWT_SECRET_KEY="generate-a-secure-random-32-byte-secret-here"
 ACCESS_TOKEN_EXPIRE_MINUTES=30
 REFRESH_TOKEN_EXPIRE_DAYS=7
 
-# Google Gemini AI Studio Key (Optional: Falls back to deterministic engine)
-GEMINI_API_KEY="your-gemini-api-key"
-GEMINI_MODEL="gemini-2.5-flash"
+# AI Diagnostics Engine (Built-in grounded Copilot engine; external keys optional)
+GEMINI_MODEL="gemini-flash-latest"
 
 # Redis In-Memory Cache (Optional: Falls back to direct DB)
 REDIS_ENABLED=true
@@ -166,8 +165,12 @@ docker-compose up -d
 
 ## 6. Running Automated Tests
 
-```bash
-cd backend
-$env:PYTHONPATH='backend'; python -m unittest discover tests -v
+Run the complete test suite across all 18 test modules:
+```powershell
+$env:PYTHONPATH='backend'; python -u -m unittest discover backend/tests -v
 ```
-All 86 tests verify data ingestion, quality scoring, statistical anomaly detection, streaming pipelines, WebSockets, RBAC multi-tenancy, Redis caching, and end-to-end user workflows.
+To run the prompt 4 release E2E test suite specifically:
+```powershell
+$env:PYTHONPATH='backend'; python -u -m unittest backend/tests/test_prompt4_release_e2e.py -v
+```
+All 137 tests verify data ingestion, quality scoring, IsolationForest multivariate and statistical anomaly detection, streaming pipelines, WebSockets, RBAC multi-tenancy, Redis caching, persistent user preferences, workspace API keys, OpenAPI/Postman exports, and end-to-end user workflows.

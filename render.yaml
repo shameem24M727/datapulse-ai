@@ -1,0 +1,90 @@
+# DataPulse AI — Render Cloud Blueprint Specification
+# Enterprise Multi-Tenant Data Quality & Pipeline Observability Platform
+# https://render.com/docs/blueprint-spec
+
+services:
+  # ─────────────────────────────────────────────────────────────────────────────
+  # FastAPI Backend Web Service
+  # ─────────────────────────────────────────────────────────────────────────────
+  - type: web
+    name: datapulse-ai-backend
+    runtime: python
+    region: oregon
+    plan: free
+    rootDir: backend
+    buildCommand: "pip install --upgrade pip && pip install -r requirements.txt"
+    startCommand: "uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 2"
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.10.12
+      - key: DEBUG
+        value: "false"
+      - key: APP_NAME
+        value: "DataPulse AI"
+      - key: APP_VERSION
+        value: "1.0.0"
+
+      # Database Configuration
+      # When using Render Managed PostgreSQL, link directly via fromDatabase:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: datapulse-postgres
+          property: connectionString
+
+      # Distributed Redis Cache & Streaming State
+      - key: REDIS_ENABLED
+        value: "true"
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: datapulse-redis
+          property: connectionString
+      - key: REDIS_TIMEOUT_SECONDS
+        value: "2.0"
+      - key: REDIS_KEY_PREFIX
+        value: "datapulse"
+
+      # Authentication & Cryptographic Keys
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: JWT_ALGORITHM
+        value: "HS256"
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "30"
+      - key: REFRESH_TOKEN_EXPIRE_DAYS
+        value: "7"
+      - key: BCRYPT_ROUNDS
+        value: "12"
+
+      # Initial Administrator Credentials (used only on fresh database seeding)
+      - key: ADMIN_INITIAL_PASSWORD
+        generateValue: true
+
+      # CORS Allowed Origins
+      - key: ALLOWED_ORIGINS
+        value: "https://datapulse-ai-zeta.vercel.app,http://localhost:5173"
+
+      # Google Gemini AI Diagnostics Engine (Optional: Platform uses built-in grounded Copilot fallback if empty)
+      - key: GEMINI_API_KEY
+        value: ""
+      - key: GEMINI_MODEL
+        value: "gemini-flash-latest"
+      - key: GEMINI_REQUEST_TIMEOUT_SECONDS
+        value: "25"
+
+      # Ingestion Boundaries
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "50"
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Persistent Databases & Distributed Services (Optional Managed Infrastructure)
+# ─────────────────────────────────────────────────────────────────────────────
+databases:
+  - name: datapulse-postgres
+    region: oregon
+    plan: free
+    databaseName: datapulse_ai
+    user: datapulse_admin
+    postgresMajorVersion: 15

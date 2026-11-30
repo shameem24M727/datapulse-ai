@@ -14,15 +14,42 @@ from app.models.pipeline import (
     PipelineAnomalyModel,
 )
 from app.services.stream_validator import validate_stream_record, RecordValidationResult
+from app.services.cache_service import cache_service
 
 logger = logging.getLogger("datapulse.stream.processor")
 
+DEDUP_LUA_SCRIPT = """
+local key = KEYS[1]
+local hash = ARGV[1]
+local now_ts = tonumber(ARGV[2])
+local max_history = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+
+local score = redis.call('ZSCORE', key, hash)
+if score then
+    return 1
+else
+    redis.call('ZADD', key, now_ts, hash)
+    local card = redis.call('ZCARD', key)
+    if card > max_history then
+        redis.call('ZREMRANGEBYRANK', key, 0, card - max_history - 1)
+    end
+    redis.call('EXPIRE', key, ttl)
+    return 0
+end
+"""
+
 class PipelineStreamState:
     """
-    In-memory bounded state for a single pipeline.
-    Ensures bounded memory consumption regardless of stream volume.
+    Redis-backed bounded state for a single pipeline with transparent local in-memory fallback.
+    Ensures distributed state coordination across multiple application worker processes.
     """
-    def __init__(self, max_history: int = 1000):
+    def __init__(self, pipeline_id: Optional[str] = None, org_id: Optional[str] = None, max_history: int = 1000):
+        self.pipeline_id: str = pipeline_id or "default"
+        self.org_id: str = org_id or "default_tenant"
+        self.max_history: int = max_history
+
+        # Local in-memory structures as fallback and secondary cache
         self.recent_hashes: deque = deque(maxlen=max_history)
         self.recent_hashes_set: set = set()
         # Per-column numeric values deque for sliding Z-score calculations
@@ -33,9 +60,45 @@ class PipelineStreamState:
         self.window_records: int = 0
         self.window_start: float = time.time()
 
+    def _get_dedup_key(self) -> str:
+        return cache_service.build_key(self.org_id, "pipeline", self.pipeline_id, "dedup")
+
+    def _get_numeric_key(self, column: str) -> str:
+        return cache_service.build_key(self.org_id, "pipeline", self.pipeline_id, "numeric", column)
+
     def add_hash(self, h: str) -> bool:
-        """Returns True if duplicate, False if unique."""
-        is_dup = h in self.recent_hashes_set
+        """
+        Returns True if duplicate, False if unique.
+        Uses Redis sorted set with timestamp score when available; falls back to in-memory deque.
+        """
+        now_ts = time.time()
+        is_dup = False
+
+        if cache_service.is_connected and cache_service._client is not None:
+            try:
+                key = self._get_dedup_key()
+                client = cache_service._client
+                res = client.eval(DEDUP_LUA_SCRIPT, 1, key, h, now_ts, self.max_history, 86400)
+                is_dup = (res == 1)
+            except Exception:
+                try:
+                    score = client.zscore(key, h)
+                    if score is not None:
+                        is_dup = True
+                    else:
+                        client.zadd(key, {h: now_ts})
+                        card = client.zcard(key)
+                        if card > self.max_history:
+                            client.zremrangebyrank(key, 0, card - self.max_history - 1)
+                        client.expire(key, 86400)
+                        is_dup = False
+                except Exception as exc:
+                    logger.debug(f"Redis dedup error for {self.pipeline_id} ({exc}); using in-memory state")
+                    is_dup = h in self.recent_hashes_set
+        else:
+            is_dup = h in self.recent_hashes_set
+
+        # Always keep local fallback deque synchronized
         if len(self.recent_hashes) == self.recent_hashes.maxlen:
             oldest = self.recent_hashes.popleft()
             self.recent_hashes_set.discard(oldest)
@@ -44,18 +107,47 @@ class PipelineStreamState:
         return is_dup
 
     def add_numeric_sample(self, column: str, value: float, max_len: int = 200):
+        if cache_service.is_connected and cache_service._client is not None:
+            try:
+                key = self._get_numeric_key(column)
+                client = cache_service._client
+                client.lpush(key, str(value))
+                client.ltrim(key, 0, max_len - 1)
+                client.expire(key, 86400)
+            except Exception as exc:
+                logger.debug(f"Redis numeric sample push error for {column} ({exc})")
+
         if column not in self.numeric_windows:
             self.numeric_windows[column] = deque(maxlen=max_len)
         self.numeric_windows[column].append(value)
 
     def get_numeric_stats(self, column: str) -> Optional[Tuple[float, float, int]]:
-        """Returns (mean, std, count) if sufficient samples exist."""
-        window = self.numeric_windows.get(column)
-        if not window or len(window) < 10:
+        """
+        Returns (mean, std, count) if sufficient samples exist (>= 10).
+        Queries Redis list if available, falls back to in-memory deque.
+        """
+        samples: List[float] = []
+
+        if cache_service.is_connected and cache_service._client is not None:
+            try:
+                key = self._get_numeric_key(column)
+                client = cache_service._client
+                raw_values = client.lrange(key, 0, -1)
+                if raw_values:
+                    samples = [float(v) for v in raw_values if v is not None]
+            except Exception as exc:
+                logger.debug(f"Redis numeric stats fetch error for {column} ({exc})")
+
+        if not samples:
+            window = self.numeric_windows.get(column)
+            if window:
+                samples = list(window)
+
+        if len(samples) < 10:
             return None
-        n = len(window)
-        mean = sum(window) / n
-        variance = sum((x - mean) ** 2 for x in window) / (n - 1)
+        n = len(samples)
+        mean = sum(samples) / n
+        variance = sum((x - mean) ** 2 for x in samples) / (n - 1)
         std = variance ** 0.5
         return (mean, std, n)
 
@@ -63,10 +155,22 @@ class StreamProcessingEngine:
     def __init__(self):
         self._states: Dict[str, PipelineStreamState] = {}
 
-    def _get_or_create_state(self, pipeline_id: str) -> PipelineStreamState:
+    def _get_or_create_state(self, pipeline_id: str, org_id: Optional[str] = None) -> PipelineStreamState:
         if pipeline_id not in self._states:
-            self._states[pipeline_id] = PipelineStreamState()
+            self._states[pipeline_id] = PipelineStreamState(pipeline_id=pipeline_id, org_id=org_id)
+        elif org_id and self._states[pipeline_id].org_id == "default_tenant":
+            self._states[pipeline_id].org_id = org_id
         return self._states[pipeline_id]
+
+    def get_streaming_telemetry(self) -> Dict[str, Any]:
+        """Reports whether streaming engine operates in distributed Redis or local memory fallback mode."""
+        is_distributed = cache_service.is_connected
+        return {
+            "mode": "redis_distributed" if is_distributed else "memory_fallback",
+            "active_pipeline_states": len(self._states),
+            "redis_available": is_distributed,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
     def _hash_record(self, record: Dict[str, Any]) -> str:
         # Strip transient simulator/metadata fields for pure content fingerprinting
@@ -89,7 +193,7 @@ class StreamProcessingEngine:
         - Generates deduplicated alerts if error/anomaly rates spike
         """
         start_time = time.perf_counter()
-        state = self._get_or_create_state(pipeline.id)
+        state = self._get_or_create_state(pipeline.id, getattr(pipeline, "organization_id", None))
         now_utc = datetime.now(timezone.utc)
 
         schema_def = pipeline.schema_definition or {}

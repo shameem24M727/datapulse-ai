@@ -24,6 +24,7 @@ import {
   fetchCopilotHistory,
   clearCopilotHistory,
   queryCopilot,
+  fetchDetailedHealth,
 } from '../services/api';
 
 function cn(...classes: (string | false | null | undefined)[]) {
@@ -149,6 +150,8 @@ export default function CopilotPage() {
   const [querying, setQuerying] = useState<boolean>(false);
   const [clearing, setClearing] = useState<boolean>(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [copilotServiceStatus, setCopilotServiceStatus] = useState<string>('checking');
+  const [copilotStatusMessage, setCopilotStatusMessage] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -159,6 +162,24 @@ export default function CopilotPage() {
   useEffect(() => {
     scrollToBottom();
   }, [messages, querying]);
+
+  // Check backend Gemini Copilot status on mount
+  useEffect(() => {
+    async function checkCopilotStatus() {
+      try {
+        const health = await fetchDetailedHealth();
+        const s = health?.services?.ai_copilot_service || 'fallback_mode';
+        setCopilotServiceStatus(s);
+        if (s !== 'online') {
+          setCopilotStatusMessage('Copilot running in built-in fallback mode. External AI is not configured.');
+        }
+      } catch {
+        setCopilotServiceStatus('fallback_mode');
+        setCopilotStatusMessage('Copilot running in built-in fallback mode. External AI is not configured.');
+      }
+    }
+    checkCopilotStatus();
+  }, []);
 
   // Load datasets on mount
   const loadDatasets = async () => {
@@ -264,6 +285,16 @@ export default function CopilotPage() {
     try {
       const response = await queryCopilot(selectedDatasetId, questionToSend);
 
+      if (response?.is_fallback) {
+        setCopilotServiceStatus('fallback_mode');
+        setCopilotStatusMessage(
+          response.status_message || 'Copilot running in built-in fallback mode. External AI is not configured.'
+        );
+      } else if (response?.model && !response.is_fallback) {
+        setCopilotServiceStatus('online');
+        setCopilotStatusMessage(null);
+      }
+
       const assistantMsg: CopilotMessage = {
         id: `assist-${Date.now()}`,
         dataset_id: selectedDatasetId,
@@ -330,9 +361,15 @@ export default function CopilotPage() {
                 <h1 className="text-xl md:text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
                   DataPulse AI Copilot
                 </h1>
-                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                  Active
-                </span>
+                {copilotServiceStatus === 'online' ? (
+                  <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                    Live Gemini AI
+                  </span>
+                ) : (
+                  <span className="text-[10px] uppercase font-bold tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border border-indigo-500/25">
+                    Built-in Engine
+                  </span>
+                )}
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 Grounded conversational intelligence for data quality profiling, root causes, and pipeline remediation.
@@ -391,6 +428,21 @@ export default function CopilotPage() {
             </button>
           </div>
         </div>
+
+        {/* Informational Status Banner when Gemini is unconfigured or in fallback mode */}
+        {copilotServiceStatus !== 'online' && (
+          <div className="flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-800 dark:text-amber-300">
+            <div className="flex items-center gap-2">
+              <AlertCircle size={15} className="flex-shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="font-semibold">
+                {copilotStatusMessage || 'Copilot running in built-in fallback mode. External AI is not configured.'}
+              </span>
+            </div>
+            <span className="text-[11px] text-amber-700/80 dark:text-amber-400/80 hidden sm:inline">
+              Deterministic profiling & anomaly verification active
+            </span>
+          </div>
+        )}
 
         {/* Selected Dataset Telemetry Pill Bar */}
         {selectedDataset && (

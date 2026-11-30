@@ -113,6 +113,7 @@ export default function PipelinesPage() {
   const reconnectAttemptsRef = useRef<number>(0);
   const reconnectTimeoutRef = useRef<any>(null);
   const pollingIntervalRef = useRef<any>(null);
+  const connectWebSocketRef = useRef<(id: string) => void>(() => {});
 
   // ── 1. Load Initial Pipelines List ──────────────────────────────────────────
 
@@ -280,7 +281,7 @@ export default function PipelinesPage() {
             reconnectAttemptsRef.current += 1;
             setConnectionStatus('reconnecting');
             reconnectTimeoutRef.current = setTimeout(() => {
-              connectWebSocket(pipelineId);
+              connectWebSocketRef.current(pipelineId);
             }, delay);
           } else {
             // Graceful fallback to REST polling every 5s
@@ -300,6 +301,9 @@ export default function PipelinesPage() {
       setConnectionStatus('fallback_polling');
     }
   }, []);
+  useEffect(() => {
+    connectWebSocketRef.current = connectWebSocket;
+  }, [connectWebSocket]);
 
   useEffect(() => {
     if (selectedPipelineId) {

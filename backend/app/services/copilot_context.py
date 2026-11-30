@@ -97,10 +97,10 @@ CRITICAL RULES:
 """
 
 def build_copilot_prompt(dataset_context: Dict[str, Any], user_question: str) -> str:
-    ds = dataset_context["dataset"]
-    q = dataset_context["quality"]
-    cols = dataset_context["columns"]
-    anoms = dataset_context["anomalies"]
+    ds = dataset_context.get("dataset", {})
+    q = dataset_context.get("quality", {})
+    cols = dataset_context.get("columns", [])
+    anoms = dataset_context.get("anomalies", [])
 
     context_text = f"""### Verified Dataset Metadata
 - Dataset Name: {ds['name']} (File: {ds['filename']}, Format: {ds['file_type']})

@@ -31,6 +31,7 @@ interface AuthContextType {
   switchOrg: (orgId: string) => Promise<void>;
   createOrg: (name: string, description?: string) => Promise<Organization>;
   refreshProfile: () => Promise<void>;
+  clearError: () => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -42,11 +43,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  const clearError = useCallback(() => {
+    setError(null);
+  }, []);
+
   const loadUserData = useCallback(async (rethrowOnError = false) => {
     try {
       const token = getAccessToken();
       console.debug('[Auth] loadUserData started', { hasToken: Boolean(token) });
       if (!token) {
+        setUser(null);
+        setActiveOrg(null);
+        setOrganizations([]);
+        setError(null);
         setIsLoading(false);
         return;
       }
@@ -56,15 +65,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ]);
       console.debug('[Auth] Profile and organizations loaded', {
         profileLoaded: Boolean(userData?.id),
-        orgCount: orgsData.length,
+        orgCount: orgsData?.length ?? 0,
       });
       setUser(userData);
-      setOrganizations(orgsData);
+
+      const availableOrgs = (orgsData && orgsData.length > 0)
+        ? orgsData
+        : (userData.organizations?.map((m: any) => m.organization).filter(Boolean) || []);
+      setOrganizations(availableOrgs);
 
       // Set active org based on active_organization_id, default_organization_id, or first available
-      if (orgsData.length > 0) {
+      if (availableOrgs.length > 0) {
         const targetOrgId = userData.active_organization_id || userData.default_organization_id;
-        const preferred = orgsData.find(o => o.id === targetOrgId) || orgsData[0];
+        const preferred = availableOrgs.find((o: any) => o.id === targetOrgId) || availableOrgs[0];
         setActiveOrg(preferred);
       }
       setError(null);
@@ -73,22 +86,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const message = err?.message || 'Unable to verify your session.';
       const status = err?.status;
       console.warn('[Auth] Authentication validation failed:', message);
-      // Only discard stored tokens when the server explicitly rejects them (401/403).
-      // For cold-start timeouts or temporary network outages, preserve tokens so a retry/refresh can restore the session.
+      // Discard stored tokens when the server explicitly rejects them (401/403)
       if (status === 401 || status === 403) {
         clearTokens();
       }
       setUser(null);
       setActiveOrg(null);
       setOrganizations([]);
-      setError(message);
-      console.debug('[Auth] Authentication state reset', { isAuthenticated: false, tokenCleared: status === 401 || status === 403 });
+
       if (rethrowOnError) {
+        // User-initiated action (login/register): report the error so the form shows it
+        setError(message);
         throw err;
+      } else {
+        // Startup session check: an expired or invalid token is not an error banner to display.
+        // Clear error so the user lands on a clean login view.
+        setError(null);
       }
+      console.debug('[Auth] Authentication state reset', { isAuthenticated: false, tokenCleared: status === 401 || status === 403 });
     } finally {
       setIsLoading(false);
     }
+  }, []);
+
+  // Listen for global 401 unauthenticated events from background API calls
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      clearTokens();
+      setUser(null);
+      setActiveOrg(null);
+      setOrganizations([]);
+      setIsLoading(false);
+      setError(null);
+    };
+
+    window.addEventListener('datapulse:auth_unauthorized', handleUnauthorized);
+    return () => {
+      window.removeEventListener('datapulse:auth_unauthorized', handleUnauthorized);
+    };
   }, []);
 
   useEffect(() => {
@@ -201,6 +236,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         switchOrg,
         createOrg,
         refreshProfile,
+        clearError,
       }}
     >
       {children}

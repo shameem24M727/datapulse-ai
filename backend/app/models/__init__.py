@@ -17,6 +17,9 @@ from app.models.auth import (
     UserOrganizationModel,
     RefreshTokenModel,
 )
+from app.models.report import ReportModel
+from app.models.api_key import ApiKeyModel
+from app.models.preference import UserPreferenceModel
 
 __all__ = [
     "DatasetModel",
@@ -32,4 +35,7 @@ __all__ = [
     "OrganizationModel",
     "UserOrganizationModel",
     "RefreshTokenModel",
+    "ReportModel",
+    "ApiKeyModel",
+    "UserPreferenceModel",
 ]

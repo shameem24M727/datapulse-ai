@@ -55,6 +55,8 @@ export interface QualityReport {
 
 export interface IngestedAnomaly {
   id: string;
+  dataset_id: string;
+  dataset_name: string;
   column_name: string;
   anomaly_type: string;
   severity: 'low' | 'medium' | 'high' | 'critical';
@@ -62,6 +64,7 @@ export interface IngestedAnomaly {
   description: string;
   details?: Record<string, any> | null;
   detected_at: string;
+  status?: string;
 }
 
 export interface BackendDatasetDetail {
@@ -81,18 +84,62 @@ export interface BackendDatasetDetail {
   anomalies?: IngestedAnomaly[];
 }
 
+export type BackendDatasetSummary = BackendDatasetDetail;
+
 export interface BackendOverviewSummary {
   total_datasets: number;
   average_quality_score: number;
   total_records_monitored: number;
   total_anomalies: number;
   critical_anomalies: number;
+  pipeline_health_score: number;
+  pipeline_summary: {
+    total: number;
+    active: number;
+    degraded: number;
+    stopped: number;
+    error: number;
+  };
   status_breakdown: {
     healthy: number;
     warning: number;
     critical: number;
   };
   recent_activities: Activity[];
+  recent_alerts: Alert[];
+  quality_trend?: Array<{ date: string; score: number }>;
+}
+
+export interface BackendReportResponse {
+  id: string;
+  name: string;
+  report_type: string;
+  format: 'PDF' | 'CSV' | 'JSON';
+  status: 'ready' | 'generating' | 'failed';
+  file_size_bytes: number;
+  dataset_id?: string | null;
+  organization_id: string;
+  created_at: string;
+}
+
+export interface DetailedHealthResponse {
+  status: string;
+  timestamp: string;
+  services: {
+    api: string;
+    database: string;
+    database_dialect: string;
+    redis_cache: string;
+    ml_engine: string;
+    quality_engine: string;
+    anomaly_engine: string;
+    ai_copilot_service: string;
+    streaming_engine: string;
+    streaming_mode?: string;
+  };
+  streaming?: Record<string, any>;
+  cache?: Record<string, any>;
+  milestone?: number;
 }
 
 export interface Anomaly {
@@ -187,6 +234,7 @@ export interface CopilotQueryResponse {
   dataset_name: string;
   model: string;
   is_fallback: boolean;
+  status_message?: string;
   evidence_used?: string[];
 }
 
@@ -327,7 +375,15 @@ export interface UserProfile {
   default_organization_id?: string | null;
   active_organization_id?: string | null;
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
+  organizations?: Array<{
+    id: string;
+    user_id: string;
+    organization_id: string;
+    role: string;
+    is_default: boolean;
+    organization?: Organization | null;
+  }>;
 }
 
 export interface Organization {
@@ -339,6 +395,33 @@ export interface Organization {
   role?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface OrganizationMember {
+  user_id: string;
+  organization_id: string;
+  role: 'admin' | 'data_engineer' | 'analyst' | 'viewer';
+  user_email?: string | null;
+  user_full_name?: string | null;
+  status?: 'active' | 'pending';
+  created_at: string;
+}
+
+export interface ApiKeyItem {
+  id: string;
+  organization_id: string;
+  name: string;
+  key_prefix: string;
+  scopes: string[];
+  is_active: boolean;
+  expires_at?: string | null;
+  last_used_at?: string | null;
+  created_at: string;
+  revoked_at?: string | null;
+}
+
+export interface ApiKeyCreatedItem extends ApiKeyItem {
+  plaintext_key: string;
 }
 
 export interface AuthTokens {
@@ -360,4 +443,28 @@ export interface AuthState {
   organizations: Organization[];
   isAuthenticated: boolean;
   isLoading: boolean;
+}
+
+export interface UserPreferences {
+  user_id: string;
+  theme: 'dark' | 'light' | 'system';
+  default_workspace_id?: string | null;
+  default_dashboard_view: 'standard' | 'compact' | 'analytics';
+  sidebar_collapsed: boolean;
+  email_notifications: boolean;
+  anomaly_alert_threshold: 'low' | 'medium' | 'high';
+  updated_at?: string | null;
+}
+
+export interface SampleDatasetMeta {
+  id: string;
+  name: string;
+  filename: string;
+  file_type: 'csv' | 'xlsx';
+  badge: string;
+  badge_color: 'emerald' | 'amber' | 'red' | 'blue';
+  description: string;
+  row_count: number;
+  features: string[];
+  anomaly_expectation: string;
 }

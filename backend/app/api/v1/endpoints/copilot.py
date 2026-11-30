@@ -89,6 +89,13 @@ async def query_copilot(
         logger.error(f"Failed to persist copilot message: {e}")
         db.rollback()
 
+    status_msg = None
+    if result.get("is_fallback"):
+        if not gemini_copilot_service.is_api_configured():
+            status_msg = "Copilot running in built-in fallback mode. External AI is not configured."
+        else:
+            status_msg = f"Copilot running in built-in fallback mode — {result.get('diagnostic', 'External AI unavailable')}"
+
     return CopilotQueryResponse(
         answer=result["answer"],
         metrics=result.get("metrics"),
@@ -97,6 +104,7 @@ async def query_copilot(
         dataset_name=dataset.name,
         model=result.get("model", "grounded-engine"),
         is_fallback=result.get("is_fallback", False),
+        status_message=status_msg,
         evidence_used=result.get("evidence_used", []),
     )
 

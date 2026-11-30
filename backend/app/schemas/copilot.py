@@ -19,6 +19,7 @@ class CopilotQueryResponse(BaseModel):
     dataset_name: str
     model: str
     is_fallback: bool = False
+    status_message: Optional[str] = None
     evidence_used: Optional[List[str]] = None
 
 class CopilotMessageSchema(BaseModel):

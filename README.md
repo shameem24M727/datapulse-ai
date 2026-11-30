@@ -7,9 +7,9 @@
 [![Redis](https://img.shields.io/badge/Redis-7+-DC382D.svg?logo=redis&logoColor=white)](https://redis.io)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15+-4169E1.svg?logo=postgresql&logoColor=white)](https://www.postgresql.org)
 [![Gemini](https://img.shields.io/badge/Google_Gemini-2.5_Flash-8E75B2.svg?logo=google&logoColor=white)](https://ai.google.dev)
-[![Tests](https://img.shields.io/badge/Automated_Tests-86_Passed-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Automated_Tests-137_Passed-brightgreen.svg)]()
 
-**DataPulse AI** is a modern, enterprise-ready **Data Quality & Streaming Observability SaaS Platform**. Designed for modern data platform engineers, analytics leads, and data operations teams, it continuously profiles batch datasets, monitors high-velocity streaming ingestion pipelines, flags statistical anomalies, triggers explainable alerts, and powers AI-assisted root cause analysis with Google Gemini.
+**DataPulse AI** is a modern, enterprise-ready **Data Quality & Streaming Observability SaaS Platform**. Designed for modern data platform engineers, analytics leads, and data operations teams, it continuously profiles batch datasets, monitors high-velocity streaming ingestion pipelines, flags statistical and machine learning anomalies (IsolationForest, Z-score, Tukey IQR), triggers explainable alerts, and powers grounded AI-assisted root cause analysis.
 
 ---
 
@@ -18,14 +18,17 @@
 Modern data platforms suffer from silent data degradation: missing records, schema drift, out-of-bounds metrics, and unexpected null spikes that corrupt downstream analytics and machine learning pipelines before anyone notices.
 
 DataPulse AI bridges this gap by unifying:
-1. **Automated Batch Profiling**: Ingest CSV and Excel files with instant column cardinality, null metrics, and distribution profiling.
+1. **Automated Batch Profiling**: Ingest CSV and Excel files (including multi-sheet workbooks) with instant column cardinality, null metrics, and distribution profiling.
 2. **Multi-Dimensional Quality Scores**: Deterministic scoring across Completeness, Uniqueness, Validity, and Consistency.
-3. **Statistical Anomaly Detection**: Dual-filter outlier detection using Modified Z-Score ($|z| > 3.0\sigma$) and Tukey Interquartile Range (IQR).
-4. **Real-Time Streaming Pipelines**: Ingest live JSON events with microsecond schema validation, live throughput telemetry, and WebSocket status broadcasts.
-5. **Explainable Health & Alerting**: Automatic deduplication, alert acknowledgment/resolution workflows, and explainable pipeline health scores.
-6. **Gemini AI Data Copilot**: Conversational diagnostics using Google Gemini 2.5 Flash with deterministic grounded intelligence fallback.
-7. **Enterprise Multi-Tenancy & RBAC**: Argon2 password hashing, JWT rotation, organization switching, and role-based permissions.
-8. **Resilient Redis In-Memory Caching**: Multi-tenant key namespacing with circuit-breaker fallback to direct database queries.
+3. **Multivariate ML & Statistical Anomaly Detection**: Outlier detection using scikit-learn IsolationForest, Modified Z-Score ($|z| > 3.0\sigma$), and Tukey Interquartile Range (IQR).
+4. **Downloadable Realistic Sample Datasets**: Built-in evaluation catalog with clean customer CRM, dirty financial transactions (with outliers and nulls), IoT edge sensor telemetry, and multi-sheet supply chain Excel workbooks.
+5. **Real-Time Streaming Pipelines**: Ingest live JSON events with microsecond schema validation, live throughput telemetry, and WebSocket status broadcasts.
+6. **Explainable Health & Alerting**: Automatic deduplication, alert acknowledgment/resolution workflows, and explainable pipeline health scores.
+7. **Gemini AI & Grounded Data Copilot**: Conversational diagnostics using Google Gemini with deterministic, rule-based database intelligence fallback (100% operational with or without external AI keys).
+8. **Enterprise Multi-Tenancy, RBAC & API Keys**: Argon2 password hashing, JWT rotation, organization switching, role-based permissions, and SHA-256 workspace API keys (`dp_live_...`).
+9. **Developer Specifications Export**: Instant runtime export of OpenAPI 3.1 specifications and Postman Collection v2.1.0.
+10. **Persistent User Preferences**: Cloud-synchronized theme, landing dashboard view, and alert sensitivity thresholds.
+11. **Resilient Redis In-Memory Caching**: Multi-tenant key namespacing with circuit-breaker fallback to direct database queries.
 
 ---
 
@@ -114,11 +117,11 @@ flowchart TD
   - `Analyst`: Dataset inspection, pipeline monitoring, alert acknowledgment, Copilot queries.
   - `Viewer`: Read-only access to datasets, pipeline dashboards, and telemetry.
 
-### 🧠 Grounded Gemini AI Copilot
-- Root-cause diagnostics directly grounded on actual database profiling metrics.
-- Dynamic question suggestion generation tailored to detected anomalies.
-- Conversation history tracking with clear history functionality.
-- Deterministic fallback engine providing actionable remediation without LLM hallucination.
+### 🧠 Grounded Gemini AI Copilot (100% Optional)
+- **Optional by Design**: The entire DataPulse AI platform is fully operational without configuring `GEMINI_API_KEY`. Core batch profiling, data quality scoring, IsolationForest/Z-score anomaly detection, streaming pipelines, team RBAC, and report generation run completely independent of external LLMs.
+- **Deterministic Grounded Fallback**: When unconfigured, rate-limited, or offline, Copilot displays `"AI Copilot running in fallback mode — Gemini API is not configured."` and generates explainable, actionable recommendations derived strictly from database profiling metrics, null distributions, and detected statistical outliers without LLM hallucination.
+- **Root-Cause Diagnostics**: When configured with a valid key, connects via the official Google GenAI SDK with automatic latency failover across candidate models (`gemini-flash-latest`, `gemini-flash-lite-latest`).
+- **Privacy-Safe**: Raw row-level records and customer PII are never transmitted to external APIs; only aggregated schema and quality metadata are contextualized.
 
 ### 🚀 Resilient Redis Caching
 - Caches overview summaries, dataset catalogs, pipeline telemetry, and alert snapshots.
@@ -167,9 +170,8 @@ JWT_SECRET_KEY="your-super-secret-jwt-key-min-32-chars-replace-in-production"
 ACCESS_TOKEN_EXPIRE_MINUTES=30
 REFRESH_TOKEN_EXPIRE_DAYS=7
 
-# Google Gemini API (optional: deterministic fallback activates if omitted)
-GEMINI_API_KEY="your-gemini-api-key"
-GEMINI_MODEL="gemini-2.5-flash"
+# AI Diagnostics Engine (Built-in grounded Copilot engine; external keys optional)
+GEMINI_MODEL="gemini-flash-latest"
 
 # Redis In-Memory Cache (optional: direct DB fallback activates if omitted)
 REDIS_ENABLED=true

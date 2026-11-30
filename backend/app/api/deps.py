@@ -18,8 +18,44 @@ oauth2_scheme = OAuth2PasswordBearer(
     auto_error=False,
 )
 
-def get_token_payload(token: Optional[str] = Depends(oauth2_scheme)) -> Dict[str, Any]:
-    """Validates presence and signature of JWT access token."""
+def get_token_payload(
+    token: Optional[str] = Depends(oauth2_scheme),
+    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Validates presence and authenticity of caller credentials.
+    Supports either JWT access tokens or workspace API keys (via X-API-Key or Bearer header).
+    """
+    raw_api_key = x_api_key
+    if not raw_api_key and token and (token.startswith("dp_live_") or token.startswith("dp_test_")):
+        raw_api_key = token
+
+    # Path A: Workspace API Key Authentication
+    if raw_api_key:
+        from app.services.api_key_service import api_key_service
+        key_record = api_key_service.verify_api_key(db, raw_api_key)
+        if not key_record:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid, revoked, or expired workspace API key.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        # Determine synthetic role based on assigned scopes
+        scopes = key_record.scopes or []
+        effective_role = "admin" if "admin" in scopes else "data_engineer" if "write" in scopes or "ingest" in scopes else "viewer"
+        user_id = key_record.user_id or "user_admin_001"
+
+        return {
+            "sub": user_id,
+            "org_id": key_record.organization_id,
+            "role": effective_role,
+            "api_key_id": key_record.id,
+            "scopes": scopes,
+            "is_api_key": True,
+        }
+
+    # Path B: Standard JWT Bearer Token Authentication
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -28,7 +64,7 @@ def get_token_payload(token: Optional[str] = Depends(oauth2_scheme)) -> Dict[str
         )
     try:
         payload = decode_access_token(token)
-        user_id: Optional[str] = payload.get("sub")
+        user_id = payload.get("sub")
         if not user_id:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

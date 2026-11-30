@@ -45,10 +45,20 @@ class OrganizationMemberResponse(BaseModel):
     role: str
     is_default: bool
     created_at: datetime
+    user_email: Optional[str] = None
+    user_full_name: Optional[str] = None
+    status: str = "active"
     organization: Optional[OrganizationResponse] = None
 
     class Config:
         from_attributes = True
+
+class UpdateMemberRoleRequest(BaseModel):
+    role: str
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str = Field(..., min_length=8, description="Minimum 8 characters with at least one number and letter")
 
 class UserResponse(BaseModel):
     id: str

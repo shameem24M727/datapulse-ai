@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { Theme } from '../types';
+import { fetchUserPreferences, updateUserPreferences, getAccessToken } from '../services/api';
 
 interface ThemeContextValue {
   theme: Theme;
@@ -69,12 +70,38 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => mediaQuery.removeEventListener('change', handleSystemChange);
   }, []);
 
+  // Synchronize with remote user preferences when authenticated
+  useEffect(() => {
+    const token = getAccessToken();
+    if (!token) return;
+    fetchUserPreferences()
+      .then((prefs) => {
+        if (prefs && (prefs.theme === 'dark' || prefs.theme === 'light')) {
+          setThemeState(prefs.theme);
+        }
+      })
+      .catch(() => {
+        // Fall back to local storage preference
+      });
+  }, []);
+
   const toggleTheme = () => {
-    setThemeState(prev => (prev === 'dark' ? 'light' : 'dark'));
+    setThemeState(prev => {
+      const nextTheme = prev === 'dark' ? 'light' : 'dark';
+      const token = getAccessToken();
+      if (token) {
+        updateUserPreferences({ theme: nextTheme }).catch(() => {});
+      }
+      return nextTheme;
+    });
   };
 
   const setTheme = (newTheme: Theme) => {
     setThemeState(newTheme);
+    const token = getAccessToken();
+    if (token) {
+      updateUserPreferences({ theme: newTheme }).catch(() => {});
+    }
   };
 
   return (

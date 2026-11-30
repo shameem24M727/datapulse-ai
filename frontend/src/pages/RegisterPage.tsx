@@ -7,7 +7,7 @@ interface RegisterPageProps {
 }
 
 export const RegisterPage: React.FC<RegisterPageProps> = ({ onSwitchToLogin }) => {
-  const { register } = useAuth();
+  const { register, clearError } = useAuth();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [orgName, setOrgName] = useState('');
@@ -38,6 +38,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({ onSwitchToLogin }) =
 
     setSubmitting(true);
     setErrorMessage(null);
+    if (clearError) clearError();
     try {
       await register({
         email,

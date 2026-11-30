@@ -14,15 +14,19 @@ import {
   Loader2,
   RefreshCw,
   Sparkles,
+  BookOpen,
+  Download,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { mockDatasets } from '../data/mockData';
-import type { Dataset, BackendDatasetDetail } from '../types';
+import type { Dataset, BackendDatasetDetail, SampleDatasetMeta } from '../types';
 import {
   uploadDatasetFile,
   fetchIngestedDatasets,
   fetchDatasetDetail,
   deleteIngestedDataset,
+  fetchSampleDatasets,
+  getSampleDownloadUrl,
+  importSampleDataset,
 } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
@@ -90,6 +94,41 @@ export default function DatasetsPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Onboarding Sample Datasets State
+  const [sampleDatasets, setSampleDatasets] = useState<SampleDatasetMeta[]>([]);
+  const [showSampleModal, setShowSampleModal] = useState<boolean>(false);
+  const [loadingSamples, setLoadingSamples] = useState<boolean>(false);
+  const [importingSampleId, setImportingSampleId] = useState<string | null>(null);
+  const [sampleSuccessMsg, setSampleSuccessMsg] = useState<string | null>(null);
+
+  const handleOpenSampleModal = async () => {
+    setShowSampleModal(true);
+    setSampleSuccessMsg(null);
+    setLoadingSamples(true);
+    try {
+      const list = await fetchSampleDatasets();
+      setSampleDatasets(list);
+    } catch (err: any) {
+      console.error('Failed to load sample datasets:', err);
+    } finally {
+      setLoadingSamples(false);
+    }
+  };
+
+  const handleImportSample = async (sampleId: string) => {
+    setImportingSampleId(sampleId);
+    setSampleSuccessMsg(null);
+    try {
+      const result = await importSampleDataset(sampleId);
+      setSampleSuccessMsg(`Imported "${result.name}" successfully! It is now active in your inventory.`);
+      await loadBackendDatasets();
+    } catch (err: any) {
+      alert(err.message || 'Failed to import sample dataset.');
+    } finally {
+      setImportingSampleId(null);
+    }
+  };
+
   const loadBackendDatasets = async () => {
     setIsLoading(true);
     try {
@@ -119,8 +158,8 @@ export default function DatasetsPage() {
     loadBackendDatasets();
   }, []);
 
-  // Combined datasets: Real ingested datasets first, followed by default mock datasets
-  const allDatasets = [...realDatasets, ...mockDatasets];
+  // Live backend datasets
+  const allDatasets = realDatasets;
 
   const filtered = allDatasets.filter((ds) => {
     const matchesSearch =
@@ -185,47 +224,8 @@ export default function DatasetsPage() {
     try {
       const detail = await fetchDatasetDetail(id);
       setSelectedDetail(detail);
-    } catch {
-      // If dataset is from mockData, create dummy detail view
-      const found = mockDatasets.find((d) => d.id === id);
-      if (found) {
-        setSelectedDetail({
-          id: found.id,
-          name: found.name,
-          original_filename: `${found.name.toLowerCase().replace(/ /g, '_')}.csv`,
-          file_type: 'csv',
-          file_size_bytes: 4 * 1024 * 1024,
-          row_count: found.records,
-          column_count: 8,
-          status: found.status,
-          quality_score: found.qualityScore,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          column_profiles: [
-            { id: '1', column_name: 'id', data_type: 'Integer', total_count: found.records, null_count: 0, null_percentage: 0, unique_count: found.records, is_numeric: true, min_value: 1, max_value: found.records, mean_value: found.records / 2, median_value: found.records / 2, std_value: 100 },
-            { id: '2', column_name: 'customer_email', data_type: 'String', total_count: found.records, null_count: Math.round(found.records * 0.05), null_percentage: 5.0, unique_count: Math.round(found.records * 0.95), is_numeric: false },
-            { id: '3', column_name: 'spend_amount', data_type: 'Float', total_count: found.records, null_count: 0, null_percentage: 0, unique_count: 450, is_numeric: true, min_value: 10.5, max_value: 5800.0, mean_value: 340.2, median_value: 210.0, std_value: 85.0 },
-          ],
-          quality_report: {
-            id: 'qr-1',
-            overall_score: found.qualityScore,
-            completeness_score: 95.0,
-            uniqueness_score: 98.0,
-            validity_score: 90.0,
-            consistency_score: 92.0,
-            duplicate_rows_count: 12,
-            duplicate_rows_percentage: 0.1,
-            total_cells: found.records * 8,
-            null_cells: Math.round(found.records * 0.4),
-            deductions_evidence: [
-              { dimension: 'Completeness', impact: 'negative', score_effect: '-5 pts', message: 'Minor null occurrences detected in customer email fields.' },
-              { dimension: 'Uniqueness', impact: 'positive', score_effect: '+0 pts', message: 'High distinct record integrity.' },
-            ],
-            created_at: new Date().toISOString(),
-          },
-          anomalies: [],
-        });
-      }
+    } catch (err: any) {
+      console.error('Failed to load dataset details:', err);
     }
   };
 
@@ -235,9 +235,8 @@ export default function DatasetsPage() {
       await deleteIngestedDataset(id);
       setRealDatasets((prev) => prev.filter((d) => d.id !== id));
       if (selectedDetail?.id === id) setSelectedDetail(null);
-    } catch {
-      // Mock delete locally
-      setRealDatasets((prev) => prev.filter((d) => d.id !== id));
+    } catch (err: any) {
+      alert(`Failed to delete dataset: ${err.message || 'Unknown error'}`);
     }
   };
 
@@ -251,7 +250,7 @@ export default function DatasetsPage() {
               Datasets Catalog
             </h1>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-              {allDatasets.length} total monitored ({realDatasets.length} live ingested)
+              {allDatasets.length} datasets monitored
             </span>
           </div>
           <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
@@ -267,6 +266,14 @@ export default function DatasetsPage() {
             title="Refresh datasets from database"
           >
             <RefreshCw size={16} className={isLoading ? 'animate-spin' : ''} />
+          </button>
+          <button
+            onClick={handleOpenSampleModal}
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-sm font-medium transition-colors"
+            title="Browse or download synthetic benchmark sample datasets"
+          >
+            <BookOpen size={16} />
+            <span>Samples</span>
           </button>
           {!isViewer && (
             <button
@@ -749,6 +756,130 @@ export default function DatasetsPage() {
               <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 flex justify-end">
                 <button
                   onClick={() => setSelectedDetail(null)}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 transition-colors"
+                >
+                  Close
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+        {/* Onboarding Sample Benchmark Datasets Modal */}
+        {showSampleModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 10 }}
+              className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between p-6 border-b border-zinc-200 dark:border-zinc-800">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-500/10 flex items-center justify-center text-indigo-500">
+                    <BookOpen size={20} />
+                  </div>
+                  <div>
+                    <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
+                      Customer Onboarding Benchmark Datasets
+                    </h2>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      Download or import pre-configured synthetic datasets to test data profiling, Z-score/IQR outliers, and IsolationForest ML detection.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowSampleModal(false)}
+                  className="p-2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="p-6 overflow-y-auto space-y-4">
+                {sampleSuccessMsg && (
+                  <div className="p-3.5 rounded-xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs flex items-center gap-2">
+                    <CheckCircle2 size={16} />
+                    <span>{sampleSuccessMsg}</span>
+                  </div>
+                )}
+
+                {loadingSamples ? (
+                  <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-500">
+                    <Loader2 size={24} className="animate-spin text-indigo-500" />
+                    <span className="text-xs">Loading benchmark catalog…</span>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {sampleDatasets.map((sample) => (
+                      <div
+                        key={sample.id}
+                        className="p-4 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/40 flex flex-col justify-between space-y-3"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                              {sample.name}
+                            </span>
+                            <span className={cn(
+                              'px-2 py-0.5 rounded-full text-[10px] font-semibold border',
+                              sample.badge_color === 'emerald' && 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
+                              sample.badge_color === 'amber' && 'bg-amber-500/10 text-amber-500 border-amber-500/20',
+                              sample.badge_color === 'red' && 'bg-rose-500/10 text-rose-500 border-rose-500/20',
+                              sample.badge_color === 'blue' && 'bg-blue-500/10 text-blue-500 border-blue-500/20',
+                            )}>
+                              {sample.badge}
+                            </span>
+                          </div>
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400 leading-relaxed mb-2">
+                            {sample.description}
+                          </p>
+                          <div className="text-[11px] text-zinc-400 font-mono space-y-0.5 mb-2">
+                            <div>File: {sample.filename} ({sample.row_count} records)</div>
+                            <div>Expected: {sample.anomaly_expectation}</div>
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-zinc-200/60 dark:border-zinc-800/60 flex items-center gap-2">
+                          <a
+                            href={getSampleDownloadUrl(sample.id)}
+                            download={sample.filename}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-xs font-medium text-zinc-700 dark:text-zinc-200 transition-colors"
+                          >
+                            <Download size={14} />
+                            Download
+                          </a>
+                          {!isViewer && (
+                            <button
+                              onClick={() => handleImportSample(sample.id)}
+                              disabled={importingSampleId === sample.id}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+                            >
+                              {importingSampleId === sample.id ? (
+                                <>
+                                  <Loader2 size={14} className="animate-spin" />
+                                  Importing…
+                                </>
+                              ) : (
+                                <>
+                                  <Sparkles size={14} />
+                                  Import
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Footer */}
+              <div className="p-4 border-t border-zinc-200 dark:border-zinc-800 flex justify-end">
+                <button
+                  onClick={() => setShowSampleModal(false)}
                   className="px-4 py-2 text-xs font-semibold rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 transition-colors"
                 >
                   Close

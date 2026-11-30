@@ -51,6 +51,22 @@ class AnomalySchema(BaseModel):
     class Config:
         from_attributes = True
 
+class AnomalyWithDatasetSchema(BaseModel):
+    id: str
+    dataset_id: str
+    dataset_name: str
+    column_name: str
+    anomaly_type: str
+    severity: str
+    affected_rows: int
+    description: str
+    details: Optional[Dict[str, Any]] = None
+    detected_at: datetime
+    status: str = "open"
+
+    class Config:
+        from_attributes = True
+
 class DatasetSummarySchema(BaseModel):
     id: str
     name: str

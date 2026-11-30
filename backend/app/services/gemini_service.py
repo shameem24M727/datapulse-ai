@@ -12,25 +12,120 @@ logger = logging.getLogger("datapulse.gemini")
 
 class GeminiCopilotService:
     def __init__(self):
-        self.api_key = settings.GEMINI_API_KEY
-        self.model = settings.GEMINI_MODEL
         self.timeout = settings.GEMINI_REQUEST_TIMEOUT_SECONDS
         self._client = None
+        self._cached_api_key = None
+        self._consecutive_successes: int = 0
+        self._consecutive_failures: int = 0
+        self._last_error_diagnostic: Optional[str] = None
+
+    @property
+    def api_key(self) -> str:
+        import os
+        return settings.GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY", "")
+
+    @property
+    def model(self) -> str:
+        import os
+        return settings.GEMINI_MODEL or os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 
     def _get_client(self):
-        if not self.api_key:
+        current_key = self.api_key
+        if not current_key or not current_key.strip():
             return None
-        if self._client is None:
+        if self._client is None or self._cached_api_key != current_key:
             try:
                 from google import genai
-                self._client = genai.Client(api_key=self.api_key)
+                self._client = genai.Client(api_key=current_key)
+                self._cached_api_key = current_key
             except Exception as e:
-                logger.error(f"Failed to initialize google-genai Client: {e}")
+                # Sanitized error log: never log API key strings
+                logger.error(f"Failed to initialize google-genai Client: {type(e).__name__}")
                 return None
         return self._client
 
     def is_api_configured(self) -> bool:
         return bool(self.api_key and self.api_key.strip())
+
+    def get_service_status(self) -> str:
+        if not self.is_api_configured():
+            return "fallback_mode"
+        if self._consecutive_failures > 0:
+            return "degraded"
+        if self._consecutive_successes > 0:
+            return "online"
+        return "configured"
+
+    def _classify_error(self, exc: Exception, model_name: str) -> str:
+        """Classify API failure without leaking keys or credentials."""
+        exc_str = str(exc).lower()
+        exc_type = type(exc).__name__
+
+        if "resource_exhausted" in exc_str or "429" in exc_str or "quota" in exc_str:
+            return "Gemini API quota exceeded or rate-limited on free tier. Retry later or upgrade plan."
+        elif "invalid_argument" in exc_str or "api_key_invalid" in exc_str or "401" in exc_str or "403" in exc_str:
+            return "Gemini API key is invalid or restricted. Please verify the GEMINI_API_KEY environment variable."
+        elif "not_found" in exc_str or "404" in exc_str:
+            return f"Configured Gemini model '{model_name}' is deprecated or not available to this key."
+        elif "unavailable" in exc_str or "503" in exc_str:
+            return f"Gemini model '{model_name}' is temporarily experiencing high demand (503)."
+        elif isinstance(exc, asyncio.TimeoutError) or "timeout" in exc_str:
+            return f"Gemini API request timed out after {self.timeout}s."
+        elif "connecterror" in exc_str or "getaddrinfo" in exc_str:
+            return "Network connection to Gemini API failed (outbound DNS/network unreachable)."
+        else:
+            return f"Gemini API error ({exc_type})."
+
+    def test_model_availability(self) -> Dict[str, Any]:
+        """
+        Safe server-side API test that checks if the configured Gemini key and model are operational,
+        without printing or exposing secrets.
+        """
+        if not self.is_api_configured():
+            return {
+                "available": False,
+                "model": "built-in-fallback",
+                "diagnostic": "Copilot running in built-in fallback mode. External AI is not configured.",
+            }
+        client = self._get_client()
+        if not client:
+            return {
+                "available": False,
+                "model": self.model,
+                "diagnostic": "Failed to initialize GenAI client.",
+            }
+
+        candidate_models = [self.model or "gemini-flash-latest"]
+        if "gemini-flash-lite-latest" not in candidate_models:
+            candidate_models.append("gemini-flash-lite-latest")
+
+        last_diag = None
+        for candidate in candidate_models:
+            try:
+                res = client.models.generate_content(
+                    model=candidate,
+                    contents="ping",
+                )
+                if res and res.text:
+                    self._consecutive_successes += 1
+                    self._consecutive_failures = 0
+                    self._last_error_diagnostic = None
+                    return {
+                        "available": True,
+                        "model": candidate,
+                        "diagnostic": f"Model '{candidate}' is active and responding.",
+                    }
+            except Exception as e:
+                last_diag = self._classify_error(e, candidate)
+
+        self._consecutive_failures += 1
+        self._consecutive_successes = 0
+        self._last_error_diagnostic = last_diag
+        return {
+            "available": False,
+            "model": self.model,
+            "diagnostic": last_diag,
+        }
 
     async def generate_copilot_response(
         self,
@@ -57,20 +152,41 @@ class GeminiCopilotService:
                     max_output_tokens=1500,
                 )
 
+                # Candidate model list: preferred model, then available active backups
+                primary_model = self.model or "gemini-flash-latest"
+                backup_models = ["gemini-flash-latest", "gemini-flash-lite-latest"]
+                candidate_models = [primary_model] + [m for m in backup_models if m != primary_model]
+
                 loop = asyncio.get_event_loop()
-                response = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        None,
-                        lambda: client.models.generate_content(
-                            model=self.model,
-                            contents=prompt,
-                            config=config,
-                        ),
-                    ),
-                    timeout=self.timeout,
-                )
+                response = None
+                used_model = primary_model
+                last_err = None
+
+                for candidate in candidate_models:
+                    try:
+                        response = await asyncio.wait_for(
+                            loop.run_in_executor(
+                                None,
+                                lambda m=candidate: client.models.generate_content(
+                                    model=m,
+                                    contents=prompt,
+                                    config=config,
+                                ),
+                            ),
+                            timeout=self.timeout,
+                        )
+                        if response and response.text:
+                            used_model = candidate
+                            break
+                    except Exception as model_err:
+                        last_err = model_err
+                        diag = self._classify_error(model_err, candidate)
+                        logger.warning(f"Gemini candidate '{candidate}' failed: {diag}")
 
                 if response and response.text:
+                    self._consecutive_successes += 1
+                    self._consecutive_failures = 0
+                    self._last_error_diagnostic = None
                     metrics, recommendations = self._extract_metrics_and_recommendations(
                         dataset_context, response.text
                     )
@@ -78,23 +194,36 @@ class GeminiCopilotService:
                         "answer": response.text.strip(),
                         "metrics": metrics,
                         "recommendations": recommendations,
-                        "model": self.model,
+                        "model": used_model,
                         "is_fallback": False,
                         "evidence_used": dataset_context["quality"].get("evidence", []),
                     }
+                else:
+                    self._consecutive_failures += 1
+                    self._consecutive_successes = 0
+                    if last_err:
+                        self._last_error_diagnostic = self._classify_error(last_err, primary_model)
 
-            except asyncio.TimeoutError:
-                logger.warning(f"Gemini API request timed out after {self.timeout}s. Using grounded fallback.")
             except Exception as exc:
-                logger.warning(f"Gemini API invocation error ({type(exc).__name__}: {exc}). Using grounded fallback.")
+                self._consecutive_failures += 1
+                self._consecutive_successes = 0
+                self._last_error_diagnostic = self._classify_error(exc, self.model)
+                logger.warning(f"Gemini copilot invocation error: {self._last_error_diagnostic}")
+        else:
+            self._last_error_diagnostic = "Gemini API key is not configured in environment (GEMINI_API_KEY)."
 
-        # Grounded Deterministic Fallback Generator
-        return self._generate_grounded_fallback(dataset_context, user_question)
+        # Grounded Deterministic Fallback Generator with clear diagnostic
+        return self._generate_grounded_fallback(
+            dataset_context,
+            user_question,
+            diagnostic_reason=self._last_error_diagnostic,
+        )
 
     def _generate_grounded_fallback(
         self,
         dataset_context: Dict[str, Any],
         user_question: str,
+        diagnostic_reason: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Deterministic, 100% grounded responses based on actual database findings.
@@ -220,10 +349,13 @@ class GeminiCopilotService:
         # 5. General explanation / Overview / Recommendations
         else:
             evidence_summary = q.get("evidence", [])
+            filename = ds.get("filename", ds.get("name", "dataset"))
+            file_type = ds.get("file_type", "DATA")
+            status = ds.get("status", "ready")
             answer = (
-                f"### Observability Summary for **{ds['name']}** (`{ds['filename']}`)\n\n"
-                f"- **Overall Health Score**: **{q_score}%** (Status: **{ds['status'].upper()}**)\n"
-                f"- **Dimensions Profiled**: {ds['row_count']:,} rows across {ds['column_count']} columns ({ds['file_type']} file)\n"
+                f"### Observability Summary for **{ds.get('name', 'Dataset')}** (`{filename}`)\n\n"
+                f"- **Overall Health Score**: **{q_score}%** (Status: **{str(status).upper()}**)\n"
+                f"- **Dimensions Profiled**: {ds.get('row_count', 0):,} rows across {ds.get('column_count', 0)} columns ({file_type} file)\n"
                 f"- **Completeness**: {q.get('completeness_score', 'N/A')}%\n"
                 f"- **Uniqueness**: {q.get('uniqueness_score', 'N/A')}%\n"
                 f"- **Validity**: {q.get('validity_score', 'N/A')}%\n"
@@ -242,14 +374,17 @@ class GeminiCopilotService:
 
         notice = ""
         if not self.is_api_configured():
-            notice = "\n\n> ℹ️ *Note: Gemini API key is not configured in `.env`. Answering via DataPulse deterministic intelligence engine based on verified database findings.*"
+            notice = "\n\n> ℹ️ *Copilot running in built-in fallback mode. External AI is not configured.*"
+        elif diagnostic_reason:
+            notice = f"\n\n> ℹ️ *Copilot running in built-in fallback mode — {diagnostic_reason}. Answering via DataPulse deterministic intelligence engine based on verified database findings.*"
 
         return {
             "answer": answer + notice,
             "metrics": metrics,
             "recommendations": recommendations,
-            "model": "DataPulse-Grounded-Engine" if not self.is_api_configured() else self.model,
+            "model": "DataPulse-Grounded-Engine",
             "is_fallback": True,
+            "diagnostic": diagnostic_reason,
             "evidence_used": q.get("evidence", []),
         }
 
